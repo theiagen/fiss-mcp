@@ -519,9 +519,10 @@ skills/
 ```
 
 ### SKILL.md Format
-Each SKILL.md file has YAML frontmatter with a `description` field that helps Claude discover when to use it:
+Each SKILL.md file has YAML frontmatter with a `name` and a `description`. `name` must equal the folder name (lowercase letters, digits and hyphens). `description` is at most 1,024 characters and helps Claude discover when to use the skill. FastMCP 4.2+ validates both at startup and raises `ValueError` otherwise:
 ```markdown
 ---
+name: debug-workflow-failure
 description: Debug failed Terra/Cromwell workflow submissions. Use when analyzing failed submissions...
 ---
 
@@ -534,14 +535,14 @@ Step-by-step instructions...
 1. **Full docstrings remain unchanged**: Tool docstrings contain complete procedural guidance since Claude Code doesn't yet consume MCP-served skills
 2. **Skills are future-ready**: Skills are served via MCP resources for when clients add support
 3. **Skills consolidate knowledge**: Multi-step workflows documented in both docstrings AND skills
-4. **FastMCP 3.x required**: Skills require FastMCP >=3.0.0b1 (currently in beta)
+4. **FastMCP version range**: `fastmcp>=3.0.0b1,<4.3`. Skills need FastMCP 3.x or later. FastMCP 4.2 moved the provider to `fastmcp.skills.provider` and deprecated the old `fastmcp.server.providers.skills` path, which 4.3 removes. `server.py` imports the new path and falls back to the old one on `ImportError`, because FastMCP 4.2+ requires Python >= 3.11 and this project still supports 3.10. Dropping 3.10 would allow a plain import of the new path and a `fastmcp>=4.2,<4.3` pin
 
 ### Current Limitation
 Claude Code (and similar agents) do not currently consume skills served via MCP resources. They have their own native skills system that reads from `~/.claude/skills/` directories. The SkillsDirectoryProvider exposes skills for future MCP client support, but users who want to use these skills with Claude Code would need to manually copy them to their local skills directory.
 
 ### Adding New Skills
 1. Create a new directory under `src/terra_mcp/skills/` with a descriptive kebab-case name
-2. Create `SKILL.md` with YAML frontmatter containing a `description` field
+2. Create `SKILL.md` with YAML frontmatter containing `name` (the folder name) and `description` fields
 3. Write clear, step-by-step instructions with code examples
 4. Add test for the new skill in `tests/test_server.py`
 
