@@ -121,6 +121,7 @@ fi
 REAL_PYTHON="$(cd "$(dirname "$PYTHON")" && python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$PYTHON" 2>/dev/null || readlink -f "$PYTHON")"
 under_home "$REAL_PYTHON" && die "$PYTHON resolves to $REAL_PYTHON, which is under \$HOME; the sandbox cannot execute it. Use --python /opt/homebrew/bin/python3.12."
 PYVER="$("$PYTHON" -c 'import sys; print("%d.%d" % sys.version_info[:2])')"
+"$PYTHON" -c 'import sys; sys.exit(sys.version_info < (3, 11))' || die "$PYTHON is Python $PYVER; terra-mcp needs 3.11 or newer. Use --python /opt/homebrew/bin/python3.12."
 ok "using $PYTHON (Python $PYVER, resolves to $REAL_PYTHON)"
 
 # ---------------------------------------------------------------------------
