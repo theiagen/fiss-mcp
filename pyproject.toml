@@ -1,10 +1,11 @@
 [project]
 name = "terra-mcp"
-version = "2.0.0"
+dynamic = ["version"]
 description = "MCP server for interacting with Terra.Bio workspaces via FISS API"
 readme = "README.md"
-requires-python = ">=3.10"
-license = {file = "LICENSE"}
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 authors = [
     {name = "Terra MCP Contributors"}
 ]
@@ -14,15 +15,15 @@ classifiers = [
     "Intended Audience :: Developers",
     "Intended Audience :: Science/Research",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
 ]
 
 dependencies = [
-    # Skills need 3.x. 4.3 removes the old SkillsDirectoryProvider path and more
-    # 4.x deprecations are pending (MCP logging capability), so stay below it.
-    "fastmcp>=3.0.0b1,<4.3",
+    # fastmcp.skills.provider is new in 4.2; 4.3 has pending 4.x deprecations
+    # (MCP logging capability), so stay below it.
+    "fastmcp>=4.2,<4.3",
     "firecloud>=0.16.39",
     # Retry.with_timeout, used to bound the GCS backend probe, is api-core >= 2.3;
     # google-cloud-storage's own floor can resolve to something older.
@@ -43,16 +44,32 @@ dependencies = [
 dev = [
     "pytest>=7.0.0",
     "pytest-asyncio>=0.21.0",
+    "pytest-cov>=4.0.0",
     "ruff==0.16.5",
     "mypy>=1.0.0",
 ]
 
+[project.scripts]
+terra-mcp = "terra_mcp.server:main"
+
+[project.urls]
+Homepage = "https://github.com/broadinstitute/fiss-mcp"
+Repository = "https://github.com/broadinstitute/fiss-mcp"
+Issues = "https://github.com/broadinstitute/fiss-mcp/issues"
+
 [build-system]
-requires = ["setuptools>=61.0"]
+# 77 is the first release that accepts an SPDX string for project.license.
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+terra_mcp = ["skills/*/SKILL.md"]
+
+[tool.setuptools.dynamic]
+version = {attr = "terra_mcp.__version__"}
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -60,14 +77,14 @@ asyncio_mode = "auto"
 
 [tool.ruff]
 line-length = 100
-target-version = "py310"
+target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "N", "W", "UP"]
 ignore = ["E501"]  # Line too long (handled by formatter)
 
 [tool.mypy]
-python_version = "3.10"
+python_version = "3.11"
 warn_return_any = true
 warn_unused_configs = true
 disallow_untyped_defs = false
