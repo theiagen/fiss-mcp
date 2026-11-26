@@ -10,7 +10,7 @@ This file explains how the project is built. User-facing setup is in `README.md`
 - **Read-only by default.** Write tools call `_check_write_access` first and return an actionable error unless `--allow-writes` or `TERRA_MCP_ALLOW_WRITES=1` was set.
 - **Explicit workspaces.** Every tool takes `workspace_namespace` and `workspace_name`. There is no current workspace.
 - **Bounded responses.** Tools return summaries by default and need an explicit parameter for detail: `get_job_metadata` has summary and extract modes, `get_entities` is paged and refuses pages over `max_response_bytes`, logs are truncated to the first 5K and last 20K characters, `read_gcs_object` caps at 100 KB.
-- **Startup sequence** (`server.py`): import, `auth.install_fiss_session_guard()`, register skills, build the FastMCP instance. `main()` parses flags, resolves settings through `config.py`, applies `root_url`, then runs the server on stdio or runs `doctor`.
+- **Startup sequence** (`server.py`): import, `auth.install_fiss_session_guard()`, build the FastMCP instance, register skills. `main()` parses flags, resolves settings through `config.py`, applies `root_url`, then runs the server on stdio or runs `doctor`.
 - **Settings** (`config.py`): flag, then environment variable, then `.fissconfig` (`root_url` only), then default. Each value is reported with its source.
 - **Credential guard** (`auth.py`): checks Application Default Credentials before FISS opens a session and turns a missing or expired credential into a `ToolError` with the command to run.
 - **Two GCS backends** (`gcs.py`): the JSON API through `google-cloud-storage`, and the XML API through `requests` for sandboxes that block `storage.googleapis.com`. `auto` tries JSON, then switches to XML on a connection-level failure and keeps that choice for the process.
@@ -37,7 +37,7 @@ tests/            391 tests; conftest.py resets module-global state around each 
   release.yml     PyPI publish on v* tags
 ```
 
-`server.py` imports `config`, `auth`, `doctor` and `gcs`. `config` imports `gcs` for the backend names. `gcs`, `auth` and `doctor` do not import `server`.
+`server.py` imports `auth`, `config`, `doctor` and `gcs`. `config` imports `gcs` for the backend names and `doctor` imports `auth`. None of those four modules imports `server`.
 
 ## Technologies Used
 
@@ -62,7 +62,7 @@ Python 3.11 or newer is required because FastMCP 4.2 requires it.
 1. Raise `__version__` in `src/terra_mcp/__init__.py` and merge to `main`.
 2. Tag `vX.Y.Z` and push the tag. `release.yml` checks that the tag matches `__version__`, builds, checks the skills, publishes to PyPI and creates a GitHub release.
 
-One-time setup on PyPI: add a trusted publisher for project `terra-mcp` with workflow `release.yml` and environment `pypi`, and create the `pypi` environment in the GitHub repository.
+One-time setup before the first release: the `terra-mcp` project does not exist on PyPI yet, so add a pending trusted publisher at https://pypi.org/manage/account/publishing/ with owner `broadinstitute`, repository `fiss-mcp`, workflow `release.yml` and environment `pypi`. Create the `pypi` environment in the GitHub repository. The publisher owner and repository must match the GitHub repository that runs the workflow. Until the first release is published, `uv tool install terra-mcp` has nothing to install; use a clone (`uv sync --extra dev`).
 
 ## Lessons Learned
 
@@ -76,7 +76,7 @@ One-time setup on PyPI: add a trusted publisher for project `terra-mcp` with wor
 - **Packaging pitfalls.** Skills are not Python files, so they need `package-data`; a wheel built without it starts and serves no skills. `scripts/check_wheel_skills.py` guards this in CI. `uv sync` omits the dev tools because they are optional dependencies; use `uv sync --extra dev`. Keep `__init__.py` free of imports, or launching `server.py` as a script loads the module twice.
 - **Pin below the next FastMCP minor.** 4.3 removes the old skills import path and has further deprecations pending.
 - **`doctor` cannot detect a wrong `root_url`.** The account check calls `fapi.whoami`, which calls `health()` on the root and does not check the HTTP status. Any host that answers passes. Only connection errors fail it.
-- **Verify claims before documenting them.** The README said `gcloud` is required at import; it is not. It also described `.fissconfig` support that did not exist. Check the source or run the code.
+- **Verify claims before documenting them.** The README said `gcloud` is required at import; it is not. The README and the Portability notes in `CLAUDE.md` also said `root_url` in `.fissconfig` is honoured. That note had only checked that `fccore.config_parse()` reads the file, and the server never called it. Check the source or run the code.
 
 ## Known Gaps
 
