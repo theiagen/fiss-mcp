@@ -5163,6 +5163,23 @@ class TestSkills:
                 f"{skill_dir.name}/SKILL.md frontmatter must contain 'description:'"
             )
 
+            name_match = re.search(r"^name:\s*(\S+)\s*$", frontmatter, re.MULTILINE)
+            assert name_match, f"{skill_dir.name}/SKILL.md frontmatter must contain 'name:'"
+            assert name_match.group(1) == skill_dir.name, (
+                f"{skill_dir.name}/SKILL.md name must equal its folder name, "
+                f"got '{name_match.group(1)}'"
+            )
+
+    def test_skills_load_without_deprecation_warnings(self):
+        """The provider chosen by server.py accepts every skill folder cleanly"""
+        import warnings
+
+        from terra_mcp.server import SkillsDirectoryProvider, skills_dir
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", DeprecationWarning)
+            SkillsDirectoryProvider(skills_dir)
+
     def test_skill_descriptions_not_empty(self):
         """Verify skill descriptions are non-empty and meaningful"""
         import re

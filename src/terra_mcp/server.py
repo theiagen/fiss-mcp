@@ -15,12 +15,16 @@ from typing import Annotated, Any, Literal
 
 from fastmcp import Context, FastMCP
 from fastmcp.exceptions import ToolError
-from fastmcp.server.providers.skills import SkillsDirectoryProvider
 from firecloud import api as fapi
 from google.cloud import batch_v1
 from google.cloud.exceptions import Forbidden, NotFound
 
 from terra_mcp import gcs
+
+try:
+    from fastmcp.skills.provider import SkillsDirectoryProvider
+except ImportError:  # FastMCP < 4.2; FastMCP 4.2+ requires Python >= 3.11
+    from fastmcp.server.providers.skills import SkillsDirectoryProvider
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +55,7 @@ mcp = FastMCP(
 # Skills are discovered from SKILL.md files in the skills directory
 skills_dir = Path(__file__).parent / "skills"
 if skills_dir.exists():
-    mcp.add_provider(SkillsDirectoryProvider(roots=skills_dir))
+    mcp.add_provider(SkillsDirectoryProvider(skills_dir))
 
 
 # ===== Helper Functions =====
