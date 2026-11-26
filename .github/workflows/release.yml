@@ -1,0 +1,110 @@
+name: Release
+
+# Publishes to PyPI with trusted publishing (OIDC). PyPI must list this
+# repository, this workflow file and the "pypi" environment as a trusted
+# publisher. No API token is used.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Set up uv and Python 3.12
+        uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
+
+      - name: Check that the tag matches terra_mcp.__version__
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(PYTHONPATH=src python3 -c "import terra_mcp; print(terra_mcp.__version__)")
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::tag $TAG does not match terra_mcp.__version__ ($version)"
+            exit 1
+          fi
+
+      - name: Build sdist and wheel
+        run: uv build
+
+      - name: Check that the wheel contains every skill
+        run: python3 scripts/check_wheel_skills.py dist/*.whl
+
+      - name: Export pinned dependency versions from uv.lock
+        run: uv export --frozen --no-dev --no-hashes --no-emit-project -o constraints.txt
+
+      - name: Upload distributions
+        uses: actions/upload-artifact@v6
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+      - name: Upload constraints
+        uses: actions/upload-artifact@v6
+        with:
+          name: constraints
+          path: constraints.txt
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/project/terra-mcp/
+    permissions:
+      id-token: write
+
+    steps:
+      - name: Download distributions
+        uses: actions/download-artifact@v7
+        with:
+          name: dist
+          path: dist/
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+
+  github-release:
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download distributions
+        uses: actions/download-artifact@v7
+        with:
+          name: dist
+          path: dist/
+
+      - name: Download constraints
+        uses: actions/download-artifact@v7
+        with:
+          name: constraints
+          path: .
+
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" dist/* constraints.txt \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "$TAG" \
+            --generate-notes \
+            --verify-tag
