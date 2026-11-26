@@ -20,7 +20,9 @@ classifiers = [
 ]
 
 dependencies = [
-    "fastmcp>=3.0.0b1",  # Skills require 3.x; using beta until stable release
+    # Skills need 3.x. 4.3 removes the old SkillsDirectoryProvider path and more
+    # 4.x deprecations are pending (MCP logging capability), so stay below it.
+    "fastmcp>=3.0.0b1,<4.3",
     "firecloud>=0.16.39",
     # Retry.with_timeout, used to bound the GCS backend probe, is api-core >= 2.3;
     # google-cloud-storage's own floor can resolve to something older.
