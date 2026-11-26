@@ -2,7 +2,7 @@
 
 [![Tests](https://github.com/broadinstitute/fiss-mcp/actions/workflows/test.yml/badge.svg)](https://github.com/broadinstitute/fiss-mcp/actions/workflows/test.yml)
 [![codecov](https://codecov.io/gh/broadinstitute/fiss-mcp/branch/main/graph/badge.svg)](https://codecov.io/gh/broadinstitute/fiss-mcp)
-[![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
 
 A [Model Context Protocol (MCP)](https://modelcontextprotocol.io) server that enables Claude and Claude Code to interact with [Terra.Bio](https://terra.bio) workspaces via the [FISS (Firecloud) API](https://github.com/broadinstitute/fiss).
 
@@ -18,8 +18,7 @@ A [Model Context Protocol (MCP)](https://modelcontextprotocol.io) server that en
 - [Installation](#installation)
   - [Pointing at a different Terra deployment](#pointing-at-a-different-terra-deployment)
 - [Usage](#usage)
-  - [Running the Server (Development)](#running-the-server-development)
-  - [Running the Server (Production)](#running-the-server-production)
+  - [Running the Server](#running-the-server)
   - [Claude Desktop Integration](#claude-desktop-integration)
   - [Claude Code Integration](#claude-code-integration)
 - [Claude Science Integration](#claude-science-integration)
@@ -282,8 +281,11 @@ The NIH and other regulatory bodies have issued guidance on the use of generativ
 
 ### Prerequisites
 
-- Python 3.10 or higher
-- Google credentials configured for Terra.Bio access (via FISS)
+- Python 3.11 or higher (3.12 recommended)
+- [uv](https://docs.astral.sh/uv/) to install the `terra-mcp` command
+- Google Application Default Credentials (ADC) for Terra.Bio access: run
+  `gcloud auth application-default login`, or set `GOOGLE_APPLICATION_CREDENTIALS`
+  to a service account key file. `terra-mcp doctor` checks them.
 - Terra.Bio account with workspace access. Any Terra account works; nothing here
   is specific to one institution.
 - A **Google-backed** Terra workspace, for part of the toolset. The GCS tools
@@ -299,83 +301,108 @@ The NIH and other regulatory bodies have issued guidance on the use of generativ
 
 #### Pointing at a different Terra deployment
 
-Every Terra call goes through FISS, which reads its API root from
-`~/.fissconfig` (or a `.fissconfig` in the working directory) and defaults to
-`https://api.firecloud.org/api/`. No part of this server hardcodes that host.
-To use another deployment, set `root_url` under `[DEFAULT]`:
+The server does not hardcode a Terra API host. The API root is resolved in this
+order, and the value and its source are printed to stderr at startup:
+
+1. `--root-url https://api.firecloud.example.org/api/`
+2. the `TERRA_ROOT_URL` environment variable
+3. `root_url` under `[DEFAULT]` in a `.fissconfig` file: one in the working
+   directory takes priority over `~/.fissconfig`
+4. the FISS default, `https://api.firecloud.org/api/`
 
 ```ini
 [DEFAULT]
 root_url = https://api.firecloud.example.org/api/
 ```
 
-Then substitute your own host wherever this README writes
-`api.firecloud.org`, including the Claude Science
-[Allowed domains](#allowed-domains) list.
+`--root-url` and `TERRA_ROOT_URL` must be `https://` URLs. Other `.fissconfig`
+keys are applied as well; a `credentials` key sets
+`GOOGLE_APPLICATION_CREDENTIALS`.
+
+Substitute your own host wherever this README writes `api.firecloud.org`,
+including the Claude Science [Allowed domains](#allowed-domains) list.
 
 ### Setup
 
-1. Clone this repository:
+Install the `terra-mcp` command as an isolated tool:
+
+```bash
+uv tool install --python 3.12 terra-mcp
+```
+
+Then check the installation, credentials and network:
+
+```bash
+terra-mcp doctor
+```
+
+`doctor` reports the loaded skills, the Terra API root and where it came from,
+whether Google credentials load, whether `storage.googleapis.com` is reachable,
+and which account FISS signs in as (this contacts the API root but does not
+check the HTTP status it returns). It exits 0 when every required check passes
+and 1 otherwise. A failed storage check is an error only with
+`--gcs-backend json`; with `auto` or `xml` it is a warning.
+
+MCP clients start the server without your shell `PATH`, so give them the
+absolute path to the binary. Find it with:
+
+```bash
+echo "$(uv tool dir --bin)/terra-mcp"
+```
+
+If `terra-mcp` is not found in your shell, run `uv tool update-shell` and open a
+new terminal.
+
+To upgrade later: `uv tool upgrade terra-mcp`.
+
+#### Installing from a clone (development)
+
 ```bash
 git clone <repository-url>
 cd fiss-mcp
+uv sync --extra dev     # creates .venv with the versions pinned in uv.lock
+.venv/bin/terra-mcp doctor
 ```
 
-2. Install dependencies:
-
-```bash
-pip install -e .
-```
-
-For development (includes test dependencies):
-```bash
-pip install -e ".[dev]"
-```
-
-3. Verify your Google credentials are configured for FISS:
-```python
-from firecloud import api as fapi
-response = fapi.list_workspaces()
-print(response.status_code)  # Should be 200
-```
+Without uv: `pip install -e ".[dev]"`.
 
 ## Usage
 
-### Running the Server (Development)
+### Running the Server
 
-Test the server in development mode with detailed logging:
-
-```bash
-# Read-only mode (default)
-fastmcp dev src/terra_mcp/server.py
-
-# Write-enabled mode
-fastmcp dev src/terra_mcp/server.py -- --allow-writes
-```
-
-This starts an interactive development session where you can test tools.
-
-### Running the Server (Production)
-
-Run the server with stdio transport (for Claude Desktop integration):
+`terra-mcp` runs the server on stdio, which is how MCP clients launch it:
 
 ```bash
 # Read-only mode (default - recommended for safety)
-fastmcp run src/terra_mcp/server.py
+terra-mcp
 
 # Write-enabled mode (for active development)
-fastmcp run src/terra_mcp/server.py -- --allow-writes
+terra-mcp --allow-writes
 ```
 
-Or run directly:
+`python -m terra_mcp` is equivalent. Use one of these two forms for every
+launch: `fastmcp run src/terra_mcp/server.py` and `fastmcp dev` import the
+module without calling `main()`, so they ignore `--allow-writes`,
+`--root-url` and `--gcs-backend`, and the server stays read-only.
 
-```bash
-# Read-only mode (default)
-python src/terra_mcp/server.py
+#### Options and environment variables
 
-# Write-enabled mode
-python src/terra_mcp/server.py --allow-writes
-```
+| Flag | Environment variable | Meaning |
+|---|---|---|
+| `--allow-writes` | `TERRA_MCP_ALLOW_WRITES` | Enable the five write tools. The variable accepts `1`/`true`/`yes`/`on` and `0`/`false`/`no`/`off`; any other value is a usage error (exit 2). |
+| `--root-url URL` | `TERRA_ROOT_URL` | Terra API root; see [Pointing at a different Terra deployment](#pointing-at-a-different-terra-deployment). |
+| `--gcs-backend {auto,json,xml}` | `TERRA_MCP_GCS_BACKEND` | How the server reaches Google Cloud Storage; see below. |
+
+A flag takes precedence over its environment variable. Settings that clients
+set through an `env` block are therefore the easiest way to configure the
+server without editing the launch command.
+
+#### Credential errors
+
+If Google credentials are missing or cannot be refreshed, tool calls fail with a
+`ToolError` that tells you to run `gcloud auth application-default login`.
+The server never starts an interactive login itself, because that would block
+the stdio session. After logging in, retry the tool call: no restart is needed.
 
 #### `--gcs-backend {auto,json,xml}`
 
@@ -408,8 +435,7 @@ This configuration enables all read-only tools (monitoring, querying, viewing) b
 {
   "mcpServers": {
     "terra": {
-      "command": "python3",
-      "args": ["/absolute/path/to/fiss-mcp/src/terra_mcp/server.py"]
+      "command": "/absolute/path/to/terra-mcp"
     }
   }
 }
@@ -423,30 +449,24 @@ To enable write operations (`update_method_config`, `copy_method_config`, `submi
 {
   "mcpServers": {
     "terra": {
-      "command": "python3",
-      "args": [
-        "/absolute/path/to/fiss-mcp/src/terra_mcp/server.py",
-        "--allow-writes"
-      ]
+      "command": "/absolute/path/to/terra-mcp",
+      "args": ["--allow-writes"]
     }
   }
 }
 ```
 
-Replace `/absolute/path/to/fiss-mcp` with the actual path to your cloned repository.
+Replace `/absolute/path/to/terra-mcp` with the output of
+`echo "$(uv tool dir --bin)/terra-mcp"` (see [Setup](#setup)). If you installed
+from a clone, use `/absolute/path/to/fiss-mcp/.venv/bin/terra-mcp`.
 
-**Note**: If you installed dependencies in a Python virtual environment, replace `python3` with the absolute path to your venv's Python interpreter (e.g., `/absolute/path/to/venv/bin/python3`).
-
-**Note**: If you haven't authenticated with Google Cloud locally, you may need to add credentials:
+**Note**: If you have not run `gcloud auth application-default login`, point the
+server at a credentials file instead:
 ```json
 {
   "mcpServers": {
     "terra": {
-      "command": "python3",
-      "args": [
-        "/absolute/path/to/fiss-mcp/src/terra_mcp/server.py",
-        "--allow-writes"
-      ],
+      "command": "/absolute/path/to/terra-mcp",
       "env": {
         "GOOGLE_APPLICATION_CREDENTIALS": "/path/to/your/credentials.json"
       }
@@ -454,6 +474,9 @@ Replace `/absolute/path/to/fiss-mcp` with the actual path to your cloned reposit
   }
 }
 ```
+
+The `env` block also accepts `TERRA_MCP_ALLOW_WRITES`, `TERRA_ROOT_URL` and
+`TERRA_MCP_GCS_BACKEND`; see [Options and environment variables](#options-and-environment-variables).
 
 After updating the configuration, restart Claude Desktop.
 
@@ -464,55 +487,36 @@ After updating the configuration, restart Claude Desktop.
 To use this MCP server with Claude Code in read-only mode (monitoring, querying, viewing only), run:
 
 ```bash
-claude mcp add terra --transport stdio \
-  -- python3 \
-  /absolute/path/to/fiss-mcp/src/terra_mcp/server.py
+claude mcp add --scope user terra --transport stdio \
+  -- /absolute/path/to/terra-mcp
 ```
+
+`--scope user` makes the server available in every project. Without it, Claude
+Code registers the server for the current project only.
 
 #### Write-Enabled Mode (For Active Development)
 
 To enable write operations (`update_method_config`, `copy_method_config`, `submit_workflow`, `abort_submission`, `upload_entities`), add the `--allow-writes` flag:
 
 ```bash
-claude mcp add terra --transport stdio \
-  -- python3 \
-  /absolute/path/to/fiss-mcp/src/terra_mcp/server.py \
-  --allow-writes
+claude mcp add --scope user terra --transport stdio \
+  -- /absolute/path/to/terra-mcp --allow-writes
 ```
 
-Replace `/absolute/path/to/fiss-mcp` with the actual path to your cloned repository.
-
-**Note**: If you installed dependencies in a Python virtual environment, use the absolute path to your venv's Python interpreter instead of `python3`:
-
-```bash
-# Read-only mode
-claude mcp add terra --transport stdio \
-  -- /absolute/path/to/venv/bin/python3 \
-  /absolute/path/to/fiss-mcp/src/terra_mcp/server.py
-
-# Write-enabled mode
-claude mcp add terra --transport stdio \
-  -- /absolute/path/to/venv/bin/python3 \
-  /absolute/path/to/fiss-mcp/src/terra_mcp/server.py \
-  --allow-writes
-```
+Replace `/absolute/path/to/terra-mcp` with the output of
+`echo "$(uv tool dir --bin)/terra-mcp"` (see [Setup](#setup)). If you installed
+from a clone, use `/absolute/path/to/fiss-mcp/.venv/bin/terra-mcp`.
 
 If you need to specify Google Cloud credentials:
 
 ```bash
-# Read-only mode with credentials
-claude mcp add terra --transport stdio \
+claude mcp add --scope user terra --transport stdio \
   --env GOOGLE_APPLICATION_CREDENTIALS=/path/to/your/credentials.json \
-  -- python3 \
-  /absolute/path/to/fiss-mcp/src/terra_mcp/server.py
-
-# Write-enabled mode with credentials
-claude mcp add terra --transport stdio \
-  --env GOOGLE_APPLICATION_CREDENTIALS=/path/to/your/credentials.json \
-  -- python3 \
-  /absolute/path/to/fiss-mcp/src/terra_mcp/server.py \
-  --allow-writes
+  -- /absolute/path/to/terra-mcp
 ```
+
+Other settings can be passed the same way, for example
+`--env TERRA_MCP_ALLOW_WRITES=1` instead of the `--allow-writes` flag.
 
 To verify the server is connected:
 ```bash
@@ -544,7 +548,7 @@ documents what the sandbox does and how to install around it.
 > full program path and launching through `npm` or a `.cmd`, `.bat` or `.ps1`
 > file is unsupported. Nobody has worked out or tested the equivalent setup on
 > either platform. **This limitation is specific to the Claude Science
-> connector.** The server itself is plain Python and runs anywhere Python 3.10+
+> connector.** The server itself is plain Python and runs anywhere Python 3.11+
 > does; see [Claude Desktop Integration](#claude-desktop-integration) and
 > [Claude Code Integration](#claude-code-integration), which have no platform
 > restriction.
@@ -572,10 +576,13 @@ October 2026):
 
 Two further details:
 
-- **FISS requires `gcloud` on `PATH` at import time** (`firecloud/__init__.py`
-  calls `which('gcloud')`). It only checks that the file exists. A gcloud under
-  `~/Development/google-cloud-sdk/bin` passed this check despite the read
-  restriction, so the SDK does not need relocating.
+- **`gcloud` is not required to start the server.** FISS only adjusts `PATH` for
+  it at import time. If credentials are missing, the server returns a
+  `ToolError` asking you to run `gcloud auth application-default login` and
+  never launches `gcloud` itself, because a child process holding the stdio
+  pipes would hang the session. Inside the sandbox, point
+  `GOOGLE_APPLICATION_CREDENTIALS` at the copied credentials file; the installer
+  prints it as one of the connector's environment variables.
 - **The server process is long-lived.** Claude Science keeps it running across
   tool calls and conversations, so after changing `run.sh`, the code, or the
   allowlist you must restart it: `pkill -f terra_mcp/server.py` (the next tool
@@ -595,7 +602,7 @@ output and ends by printing the exact values to paste into Claude Science:
 
 What it does, if you'd rather do it by hand:
 
-1. **Interpreter outside `$HOME`.** Homebrew Python (`brew install python@3.12` if needed).
+1. **Interpreter outside `$HOME`.** Homebrew Python 3.11 or newer (`brew install python@3.12` if needed). The installer stops if the interpreter is older than 3.11.
 2. **Install tree outside `$HOME`.** Creates `/opt/fiss-mcp` owned by you, containing:
    - `repo/` — a clone (or copy) of this repository
    - `venv/` — created from the Homebrew interpreter, with `pip install -e repo`
@@ -860,16 +867,24 @@ Run the test suite to verify the server implementation:
 
 ```bash
 # Install dependencies (if not already installed)
-pip install -e ".[dev]"
+uv sync --extra dev
 
 # Run tests
-PYTHONPATH=src pytest tests/ -v
+uv run pytest -v
 
 # Run with coverage
-PYTHONPATH=src pytest tests/ --cov=src/terra_mcp --cov-report=term
+uv run pytest --cov=terra_mcp --cov-report=term
+
+# Lint and format check (CI runs both)
+uv run ruff check .
+uv run ruff format --check src tests scripts
 ```
 
-The test suite includes 251 tests:
+The test suite includes 391 tests:
+- Command-line and configuration tests (`tests/test_cli.py`): flag, environment variable and `.fissconfig` precedence, `--root-url` validation, write gating, and `terra-mcp doctor` dispatch
+- Credential guard tests (`tests/test_auth.py`): the preflight that replaces FISS's `gcloud` login subprocess
+- Doctor tests (`tests/test_doctor.py`): each check, the 12 s account timeout, and exit codes
+- Wheel content check (`tests/test_check_wheel_skills.py`): every `SKILL.md` is packaged
 - Server initialization verification
 - Tool registration checks (all 21 tools)
 - Mocked FISS API responses
@@ -889,12 +904,29 @@ The test suite includes 251 tests:
 ```
 fiss-mcp/
 ├── src/terra_mcp/
-│   ├── __init__.py          # Package initialization
+│   ├── __init__.py          # Package version (`__version__`); imports nothing
+│   ├── __main__.py          # `python -m terra_mcp` entry point
+│   ├── auth.py              # Credential preflight; stops FISS from spawning `gcloud`
+│   ├── config.py            # Flag, environment variable and .fissconfig settings
+│   ├── doctor.py            # `terra-mcp doctor` checks
 │   ├── gcs.py               # GCS access (JSON client + XML API backend)
-│   └── server.py            # MCP server implementation
+│   ├── server.py            # MCP server, tools and `main()` (the `terra-mcp` command)
+│   └── skills/              # SKILL.md files served as MCP resources
+├── scripts/
+│   ├── check_wheel_skills.py        # Fails if a built wheel lacks any SKILL.md
+│   └── install-claude-science.sh    # Claude Science connector installer (macOS)
 ├── tests/
-│   ├── test_gcs.py          # GCS backend tests
-│   └── test_server.py       # Test suite
+│   ├── test_auth.py                 # Credential guard tests
+│   ├── test_check_wheel_skills.py   # Wheel content check tests
+│   ├── test_cli.py                  # Flags, environment variables, .fissconfig
+│   ├── test_doctor.py               # `terra-mcp doctor` tests
+│   ├── test_gcs.py                  # GCS backend tests
+│   └── test_server.py               # Tool and server tests
+├── .github/workflows/
+│   ├── test.yml             # Tests (3.11-3.13), lint, and wheel smoke test
+│   └── release.yml          # PyPI publish on `v*` tags (trusted publishing)
+├── uv.lock                 # Locked dependency versions
+├── FOR-DEVELOPERS.md       # Architecture, structure, lessons learned
 ├── pyproject.toml          # Project configuration
 ├── CLAUDE.md               # Project specification
 └── README.md               # This file
@@ -910,7 +942,8 @@ To extend the server with additional Terra.Bio functionality:
 4. Use `Annotated` type hints for parameter descriptions
 5. Implement two-tier error handling (ToolError for user-facing errors)
 6. Add write access check if the tool modifies Terra resources
-7. Add tests in `tests/test_server.py` following TDD principles (use `enable_writes` fixture for write tools)
+7. `await` every `ctx.*` logging call and log errors with `_log_error`; a test fails on an unawaited call
+8. Add tests in `tests/test_server.py` following TDD principles (use `enable_writes` fixture for write tools)
 
 Example (read-only tool):
 ```python
@@ -932,13 +965,13 @@ async def my_new_tool(
         Dictionary with result data
     """
     try:
-        ctx.info("Starting operation")
+        await ctx.info("Starting operation")
         # Implementation
         return {"result": "data"}
     except ToolError:
         raise
     except Exception as e:
-        ctx.error(f"Error: {e}")
+        await _log_error(ctx, f"Error: {type(e).__name__}: {e}")
         raise ToolError("User-friendly error message")
 ```
 
@@ -960,16 +993,16 @@ async def my_write_tool(
         Dictionary with result data
     """
     # Check write access first
-    _check_write_access(ctx)
+    await _check_write_access(ctx)
 
     try:
-        ctx.info("Starting write operation")
+        await ctx.info("Starting write operation")
         # Implementation
         return {"result": "data"}
     except ToolError:
         raise
     except Exception as e:
-        ctx.error(f"Error: {e}")
+        await _log_error(ctx, f"Error: {type(e).__name__}: {e}")
         raise ToolError("User-friendly error message")
 ```
 
@@ -988,7 +1021,7 @@ Potential areas for expansion (see [CLAUDE.md](CLAUDE.md) for details):
 
 ### Design Principles
 
-1. **Read-only by default**: Server runs in safe mode; write operations require explicit `--allow-writes` flag
+1. **Read-only by default**: Server runs in safe mode; write operations require the explicit `--allow-writes` flag or `TERRA_MCP_ALLOW_WRITES=1`
 2. **Explicit workspace identification**: Always require namespace + name (no implicit "current workspace")
 3. **Actionable error messages**: All errors provide clear next steps for LLMs
 4. **Smart log truncation**: For error logs, return tail (last ~25K chars) where failures appear
@@ -1005,31 +1038,57 @@ Potential areas for expansion (see [CLAUDE.md](CLAUDE.md) for details):
 
 ## Troubleshooting
 
-### "Failed to list workspaces" error
-
-Ensure your Google credentials are properly configured:
+### Start with `terra-mcp doctor`
 
 ```bash
-# Check if gcloud is authenticated
-gcloud auth list
-
-# Or verify GOOGLE_APPLICATION_CREDENTIALS is set
-echo $GOOGLE_APPLICATION_CREDENTIALS
+terra-mcp doctor
 ```
+
+It checks the installed skills, the Terra API root and its source, Google
+credentials, reachability of `storage.googleapis.com`, and the account FISS
+signs in as. Credential failures print what to do next.
+
+### "Google Application Default Credentials are missing or cannot be refreshed"
+
+Log in, then retry the tool call (no restart needed):
+
+```bash
+gcloud auth application-default login
+```
+
+Or point the server at a service account key with `GOOGLE_APPLICATION_CREDENTIALS`.
+Note that `gcloud auth login` does not create Application Default Credentials;
+use the `application-default` form.
+
+### "Failed to list workspaces" error
+
+If `terra-mcp doctor` passes but listing workspaces fails, confirm the account
+is registered with Terra and that the API root is the deployment you intend to
+use (`doctor` prints it and where it came from). `doctor` does not detect a
+wrong `root_url`: the account check passes for any host that answers, even one
+that is not a Terra API.
 
 ### Tools not appearing in Claude Desktop
 
 1. Verify the MCP server is configured in `claude_desktop_config.json`
-2. Check the absolute path to `server.py` is correct
+2. Check that `command` is the absolute path to the `terra-mcp` binary (`echo "$(uv tool dir --bin)/terra-mcp"`)
 3. Restart Claude Desktop completely
 4. Check Claude Desktop logs: `~/Library/Logs/Claude/mcp*.log` (macOS)
 
+### Write tools say the server is read-only
+
+The server was started without `--allow-writes` or `TERRA_MCP_ALLOW_WRITES=1`.
+Add one of them to the client's launch command or `env` block and reconnect.
+Launching with `fastmcp run` or `fastmcp dev` always leaves the server
+read-only, because they ignore these options; launch with `terra-mcp`.
+
 ### Import errors when running server
 
-Make sure you've installed all dependencies:
+Reinstall the tool, or sync the clone:
 
 ```bash
-pip install -e .
+uv tool install --reinstall --python 3.12 terra-mcp   # installed tool
+uv sync --extra dev                                   # clone
 ```
 
 ## Contributing

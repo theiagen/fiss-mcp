@@ -9,7 +9,8 @@ Build an MCP (Model Context Protocol) server that enables Claude and Claude Code
 ## Technical Approach
 - **Framework**: Python with [FastMCP](https://github.com/jlowin/fastmcp) (mcp Python SDK)
 - **API Client**: [firecloud/FISS](https://github.com/broadinstitute/fiss) Python library
-- **Authentication**: Local user has pre-authenticated Google credentials that work with FISS
+- **Authentication**: Local user has pre-authenticated Google credentials (Application Default Credentials) that work with FISS. One process serves one identity, because FISS keeps a module-global `AuthorizedSession`; each user runs their own local stdio install
+- **Distribution**: PyPI package `terra-mcp`, installed with `uv tool install terra-mcp`; the console script is `terra-mcp` (Python 3.11+)
 - **Development Guide**: Follow [MCP Specification](https://modelcontextprotocol.io/llms-full.txt) and [FastMCP docs](https://github.com/jlowin/fastmcp)
 
 ## Key Design Decisions
@@ -22,18 +23,25 @@ Build an MCP (Model Context Protocol) server that enables Claude and Claude Code
   - `submit_workflow` - Launching new workflows
   - `abort_submission` - Canceling running workflows
   - `upload_entities` - Upserting entity data (creates or updates rows)
-- **Enabling Writes**: Use `--allow-writes` command-line flag to enable write operations
+- **Enabling Writes**: Use the `--allow-writes` command-line flag or `TERRA_MCP_ALLOW_WRITES=1` to enable write operations
 - **Error Messages**: Clear, actionable messages guide users to restart with `--allow-writes` if needed
 - **Testing**: Comprehensive test coverage with `enable_writes` pytest fixture for write tool tests
 
 **Usage Examples**:
 ```bash
 # Default: Read-only mode (safe for exploration)
-python -m terra_mcp.server
+terra-mcp
 
 # Enable write operations (for active development)
-python -m terra_mcp.server --allow-writes
+terra-mcp --allow-writes
+
+# Same server without the console script
+python -m terra_mcp --allow-writes
 ```
+
+Do not launch with `fastmcp run` or `fastmcp dev`: they import the module and
+never call `main()`, so every flag and its environment variable is ignored and
+the server stays read-only.
 
 ### Workspace Identification
 - Always require explicit workspace namespace + name in tool calls
@@ -224,9 +232,12 @@ All planned tools have been successfully implemented following test-driven devel
 
 - **The API host is not hardcoded.** Every call goes through FISS, which reads
   `root_url` from `[DEFAULT]` in `~/.fissconfig` (or `./.fissconfig`) and
-  defaults to `https://api.firecloud.org/api/`. Verified: a `.fissconfig` with
-  `root_url` set is honoured by `fccore.config_parse()`. Nothing in this
-  repository assumes one institution's Terra.
+  defaults to `https://api.firecloud.org/api/`. The server calls
+  `fccore.config_parse()` at startup (`config.apply_root_url`), so a
+  `.fissconfig` is honoured; before that call existed the file was ignored.
+  `--root-url` and `TERRA_ROOT_URL` override it (see "Command line,
+  configuration and credentials"). Nothing in this repository assumes one
+  institution's Terra.
 - **Google-backed workspaces are assumed by two tool groups.** The GCS tools and
   `get_batch_job_status` depend on `gs://` buckets and Google Batch
   respectively, so they do not apply to a Terra workspace backed by Azure
@@ -365,11 +376,51 @@ to stderr - Claude Science surfaces only stderr. Generic handlers also append
 `Underlying error: {type(e).__name__}: {e}` to their `ToolError` text, since
 masked messages made failures undiagnosable from the client side.
 
+### Command line, configuration and credentials
+
+Entry points: the `terra-mcp` console script (`terra_mcp.server:main`) and
+`python -m terra_mcp` (`__main__.py`). Both accept `terra-mcp doctor`.
+
+| Flag | Environment variable | Values |
+|---|---|---|
+| `--allow-writes` | `TERRA_MCP_ALLOW_WRITES` | 1/true/yes/on or 0/false/no/off/empty |
+| `--root-url` | `TERRA_ROOT_URL` | `https://` URL of a Terra API root |
+| `--gcs-backend` | `TERRA_MCP_GCS_BACKEND` | `auto`, `json`, `xml` |
+
+- **Precedence** (`config.py`): flag, then environment variable, then
+  `.fissconfig` (`root_url` only), then the default. Each resolver returns the
+  value and its source, which are logged to stderr and printed by `doctor`.
+- **`.fissconfig` order**: FISS reads `~/.fissconfig` first and `./.fissconfig`
+  second, and later files win, so a file in the working directory beats the one
+  in the home directory. Its `credentials` key sets `GOOGLE_APPLICATION_CREDENTIALS`.
+- **Validation**: a `root_url` from a flag or variable must be `https`. An
+  unrecognised value for any variable is a usage error (exit 2), not a silent
+  default.
+- **Credential guard** (`auth.py`): when no Application Default Credentials
+  exist, FISS `_set_session` runs
+  `subprocess.check_call(['gcloud', 'auth', 'application-default', 'login', '--no-launch-browser'])`.
+  The child inherits the stdio JSON-RPC pipes and hangs the MCP session.
+  `install_fiss_session_guard()` runs a credential preflight before FISS and
+  replaces `fapi.subprocess` with a stub that raises, so the tool returns a
+  `ToolError` telling the user to run `gcloud auth application-default login`.
+  Nothing is cached after a failure, so a retry after logging in works without
+  a restart. `gcloud` itself is not needed to start the server.
+- **`terra-mcp doctor`** (`doctor.py`): checks the installed skills, the
+  `root_url` and its source, credentials, reachability of
+  `storage.googleapis.com` (a failure for the `json` backend, a warning for
+  `auto` and `xml`) and the account via `fapi.whoami`. Exit 0 only if every
+  required check passes, otherwise 1.
+- **Doctor blind spot**: `fapi.whoami()` calls `_set_session()`, which calls
+  `health()` on the `root_url` and does not check the HTTP status. The account
+  check therefore passes for any host that answers and does not prove that
+  Terra accepts the account or that the host is a Terra API. Connection errors
+  do fail it.
+
 ## Development Notes & Learnings
 
 ### Test-Driven Development (TDD)
 - All tools were implemented following TDD principles: write tests first, then implement
-- 90+ total tests with comprehensive coverage
+- 391 tests with comprehensive coverage
 - Comprehensive test coverage includes:
   - Success scenarios for all tools
   - Error handling (404, 403, 400, 409 responses)
@@ -409,6 +460,8 @@ explicit `https` proxy, so the GCS XML backend needs no `PySocks`.
 ### FISS Installation
 - The `setuptools<80` / `--no-build-isolation` workaround (fiss#192) was removed after firecloud 0.16.39 fixed the upstream issue (fiss#200)
 - Standard `pip install -e ".[dev]"` now works without special steps
+- Preferred clone setup is `uv sync --extra dev` (the dev tools are optional dependencies, so plain `uv sync` omits them); `uv.lock` is committed and CI uses `uv sync --locked --extra dev`
+- Python 3.11+ is required because fastmcp 4.2 requires it
 
 ### GCS Log Fetching
 - Use `google-cloud-storage` library to fetch log content
@@ -465,7 +518,7 @@ explicit `https` proxy, so the GCS XML backend needs no `PySocks`.
   tool_fn = mcp._tool_manager._tools["tool_name"].fn
   result = await tool_fn(params..., ctx=MagicMock())
   ```
-- **MCP server reconnection**: After fixing code, use `claude mcp reconnect <server-name>` to reload without restarting Claude Code
+- **MCP server reconnection**: After fixing code, use `claude mcp reconnect <server-name>` to reload without restarting Claude Code. A server installed with `uv tool install` runs the installed copy, so reinstall it (`uv tool install --reinstall .`), install it editable (`uv tool install --editable .`) or register the clone's `.venv/bin/terra-mcp` to pick up local edits
 - **Smart truncation effectiveness**: Real-world test showed 88% size reduction (208K→25K chars) while preserving error messages
 
 ### MCP Server Design Patterns
@@ -487,7 +540,11 @@ explicit `https` proxy, so the GCS XML backend needs no `PySocks`.
 
 ### Code Quality & CI/CD
 - Ruff for linting and formatting (enforced in CI)
-- GitHub Actions workflow with test matrix (Python 3.10, 3.11, 3.12)
+- `.github/workflows/test.yml`: a `test` job (matrix Python 3.11, 3.12, 3.13; `uv sync --locked --extra dev`), a blocking `lint` job (ruff 0.16.5) and a `package` job
+- The `package` job runs `uv build`, `scripts/check_wheel_skills.py` (every skill folder is in the wheel), a clean-room `uvx --isolated --from <wheel> terra-mcp --help`, and `terra-mcp doctor`, which must exit 1 with the gcloud message when credentials are missing
+- `.github/workflows/release.yml`: runs on `v*` tags, checks the tag against `terra_mcp.__version__`, builds, checks the skills, then publishes to PyPI by trusted publishing (OIDC, `pypi` environment) and creates a GitHub release. It does not run the tests
+- The version lives only in `src/terra_mcp/__init__.py`; `pyproject.toml` reads it as a dynamic attribute
+- Skill files ship through `[tool.setuptools.package-data]`; without it the wheel contains no skills, and the server starts with a stderr warning and serves none
 - Codecov integration for coverage tracking
 - Formatting check prevents commits with style violations
 
@@ -535,7 +592,7 @@ Step-by-step instructions...
 1. **Full docstrings remain unchanged**: Tool docstrings contain complete procedural guidance since Claude Code doesn't yet consume MCP-served skills
 2. **Skills are future-ready**: Skills are served via MCP resources for when clients add support
 3. **Skills consolidate knowledge**: Multi-step workflows documented in both docstrings AND skills
-4. **FastMCP version range**: `fastmcp>=3.0.0b1,<4.3`. Skills need FastMCP 3.x or later. FastMCP 4.2 moved the provider to `fastmcp.skills.provider` and deprecated the old `fastmcp.server.providers.skills` path, which 4.3 removes. `server.py` imports the new path and falls back to the old one on `ImportError`, because FastMCP 4.2+ requires Python >= 3.11 and this project still supports 3.10. Dropping 3.10 would allow a plain import of the new path and a `fastmcp>=4.2,<4.3` pin
+4. **FastMCP version range**: `fastmcp>=4.2,<4.3`. FastMCP 4.2 moved the provider to `fastmcp.skills.provider` and deprecated the old `fastmcp.server.providers.skills` path, which 4.3 removes. `server.py` imports the new path directly. FastMCP 4.2+ requires Python >= 3.11, so Python 3.10 support was dropped and the import fallback was deleted. fastmcp 4.2.6 emits an `MCPDeprecationWarning` (MCP logging capability), which is why the range stops below 4.3
 
 ### Current Limitation
 Claude Code (and similar agents) do not currently consume skills served via MCP resources. They have their own native skills system that reads from `~/.claude/skills/` directories. The SkillsDirectoryProvider exposes skills for future MCP client support, but users who want to use these skills with Claude Code would need to manually copy them to their local skills directory.
