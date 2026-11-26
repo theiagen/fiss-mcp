@@ -8,6 +8,7 @@ import argparse
 import base64
 import json
 import logging
+import os
 import re
 import sys
 from pathlib import Path
@@ -15,18 +16,16 @@ from typing import Annotated, Any, Literal
 
 from fastmcp import Context, FastMCP
 from fastmcp.exceptions import ToolError
+from fastmcp.skills.provider import SkillsDirectoryProvider
 from firecloud import api as fapi
 from google.cloud import batch_v1
 from google.cloud.exceptions import Forbidden, NotFound
 
-from terra_mcp import gcs
-
-try:
-    from fastmcp.skills.provider import SkillsDirectoryProvider
-except ImportError:  # FastMCP < 4.2; FastMCP 4.2+ requires Python >= 3.11
-    from fastmcp.server.providers.skills import SkillsDirectoryProvider
+from terra_mcp import auth, config, doctor, gcs
 
 logger = logging.getLogger(__name__)
+
+auth.install_fiss_session_guard()
 
 # Entity pages are fetched one at a time; Terra will accept more, but a page
 # large enough to swamp the caller is the bug this limit exists to prevent.
@@ -51,11 +50,23 @@ mcp = FastMCP(
     mask_error_details=True,  # Hide internal errors in production
 )
 
-# Add skills provider for procedural knowledge
-# Skills are discovered from SKILL.md files in the skills directory
+
+def _register_skills(server: FastMCP, directory: Path) -> bool:
+    """Serve the SKILL.md files under `directory`; warn on stderr if it is missing."""
+    if not directory.is_dir():
+        print(
+            f"terra-mcp: warning: skills directory not found at {directory}; "
+            "no skills will be served",
+            file=sys.stderr,
+            flush=True,
+        )
+        return False
+    server.add_provider(SkillsDirectoryProvider(directory))
+    return True
+
+
 skills_dir = Path(__file__).parent / "skills"
-if skills_dir.exists():
-    mcp.add_provider(SkillsDirectoryProvider(skills_dir))
+_register_skills(mcp, skills_dir)
 
 
 # ===== Helper Functions =====
@@ -109,7 +120,8 @@ async def _check_write_access(ctx: Context) -> None:
         await ctx.warning("Write operation blocked: server is in read-only mode")
         raise ToolError(
             "This server is running in read-only mode. Write operations are disabled for safety. "
-            "To enable write operations, restart the server with the --allow-writes flag."
+            "To enable write operations, restart the server with the --allow-writes flag "
+            f"(or set {config.ENV_ALLOW_WRITES}=1)."
         )
 
 
@@ -3759,68 +3771,132 @@ async def upload_entities(
 # ===== Server Entry Point =====
 
 
-if __name__ == "__main__":
-    # Parse command-line arguments
+_EPILOG = f"""\
+commands:
+  (none)    Run the MCP server on stdio.
+  doctor    Check the installation, credentials and network, then exit.
+            Exit status 0 means every required check passed.
+
+environment variables (a command-line flag takes precedence):
+  {config.ENV_ROOT_URL}           Terra API root URL (overrides .fissconfig).
+  {config.ENV_ALLOW_WRITES}   1/true/yes/on enables write operations.
+  {config.ENV_GCS_BACKEND}    auto, json or xml.
+
+root_url precedence: --root-url, then {config.ENV_ROOT_URL}, then root_url in
+.fissconfig (the current directory, then the home directory), then the FISS
+default https://api.firecloud.org/api/.
+
+safety:
+  The server is read-only by default. Write operations (update_method_config,
+  copy_method_config, submit_workflow, abort_submission, upload_entities) need
+  --allow-writes or {config.ENV_ALLOW_WRITES}=1.
+
+credentials:
+  Google Application Default Credentials. Run
+  `gcloud auth application-default login`, or set GOOGLE_APPLICATION_CREDENTIALS
+  to a service account key file. `terra-mcp doctor` checks them.
+
+examples:
+  terra-mcp
+  terra-mcp --allow-writes
+  terra-mcp --gcs-backend xml
+  terra-mcp doctor
+"""
+
+_ROOT_URL_HELP = (
+    "Terra API root URL, for example https://api.firecloud.org/api/. "
+    f"Overrides {config.ENV_ROOT_URL} and .fissconfig."
+)
+
+_GCS_BACKEND_HELP = (
+    "How to reach Google Cloud Storage. 'json' uses google-cloud-storage "
+    "(storage.googleapis.com). 'xml' uses the GCS XML API on per-bucket hostnames "
+    "({bucket}.storage.googleapis.com), the only route available inside the Claude "
+    "Science sandbox. 'auto' (default) tries JSON and falls back to XML if that "
+    f"host is unreachable. Overrides {config.ENV_GCS_BACKEND}."
+)
+
+
+def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
+        prog="terra-mcp",
         description="Terra.Bio MCP Server - Interact with Terra workspaces via FISS API",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""
-Safety Features:
-  By default, the server runs in READ-ONLY mode to prevent accidental modifications
-  to your Terra workspaces. Use --allow-writes to enable write operations.
-
-Examples:
-  # Run in read-only mode (default)
-  python -m terra_mcp.server
-
-  # Enable write operations
-  python -m terra_mcp.server --allow-writes
-
-  # Force the GCS XML API (per-bucket hostnames) for sandboxes that block
-  # storage.googleapis.com, such as Claude Science
-  python -m terra_mcp.server --gcs-backend xml
-        """,
+        epilog=_EPILOG,
     )
     parser.add_argument(
         "--allow-writes",
         action="store_true",
         help="Enable write operations (update configs, submit workflows, etc.). "
-        "Without this flag, the server runs in read-only mode for safety.",
+        f"Without this flag or {config.ENV_ALLOW_WRITES}, the server is read-only.",
     )
+    parser.add_argument("--root-url", metavar="URL", help=_ROOT_URL_HELP)
+    parser.add_argument("--gcs-backend", choices=gcs.BACKENDS, help=_GCS_BACKEND_HELP)
 
-    parser.add_argument(
-        "--gcs-backend",
-        choices=gcs.BACKENDS,
-        default="auto",
-        help="How to reach Google Cloud Storage. 'json' uses google-cloud-storage "
-        "(storage.googleapis.com). 'xml' uses the GCS XML API on per-bucket hostnames "
-        "({bucket}.storage.googleapis.com), the only route available inside the Claude "
-        "Science sandbox. 'auto' (default) tries JSON and falls back to XML if that "
-        "host is unreachable.",
+    commands = parser.add_subparsers(dest="command", metavar="{doctor}")
+    doctor_parser = commands.add_parser(
+        "doctor",
+        help="Check the installation, credentials and network, then exit.",
+        description="Check the installation, credentials and network. "
+        "Exits 0 when every required check passes, 1 otherwise.",
     )
+    # SUPPRESS keeps an unset subcommand option from replacing a value given
+    # before the subcommand name.
+    doctor_parser.add_argument(
+        "--root-url", metavar="URL", default=argparse.SUPPRESS, help=_ROOT_URL_HELP
+    )
+    doctor_parser.add_argument(
+        "--gcs-backend", choices=gcs.BACKENDS, default=argparse.SUPPRESS, help=_GCS_BACKEND_HELP
+    )
+    return parser
 
-    args = parser.parse_args()
 
-    gcs.set_backend(args.gcs_backend)
+def _say(message: str) -> None:
+    print(message, file=sys.stderr, flush=True)
 
-    # Set write access flag based on command-line argument
-    ALLOW_WRITES = args.allow_writes
+
+def main(argv: list[str] | None = None) -> None:
+    """Command-line entry point: run the stdio server, or `doctor`."""
+    global ALLOW_WRITES
+
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+
+    try:
+        allow_writes, writes_source = config.resolve_allow_writes(args.allow_writes, os.environ)
+        backend, backend_source = config.resolve_gcs_backend(args.gcs_backend, os.environ)
+        root_url, root_url_source = config.apply_root_url(args.root_url, os.environ)
+    except config.ConfigError as exc:
+        parser.error(str(exc))
+
+    if args.command == "doctor":
+        raise SystemExit(
+            doctor.run_doctor(
+                skills_dir=skills_dir,
+                root_url=root_url,
+                root_url_source=root_url_source,
+                gcs_backend=backend,
+            )
+        )
+
+    gcs.set_backend(backend)
+    ALLOW_WRITES = allow_writes
 
     if ALLOW_WRITES:
-        print(
-            "⚠️  Write operations ENABLED - server can modify Terra workspaces",
-            file=sys.stderr,
-            flush=True,
+        _say(
+            f"WARNING: Write operations ENABLED (source: {writes_source}) - "
+            "the server can modify Terra workspaces"
         )
     else:
-        print(
-            "✓ Read-only mode - write operations are disabled for safety",
-            file=sys.stderr,
-            flush=True,
+        _say(
+            "Read-only mode - write operations are disabled. Pass --allow-writes "
+            f"or set {config.ENV_ALLOW_WRITES}=1 to enable them."
         )
-        print("  Use --allow-writes flag to enable write operations", file=sys.stderr, flush=True)
+    _say(f"root_url: {root_url} (source: {root_url_source})")
+    _say(f"GCS backend: {backend} (source: {backend_source})")
 
-    print(f"GCS backend: {args.gcs_backend}", file=sys.stderr, flush=True)
-
-    # Run server with stdio transport (compatible with Claude Desktop)
     mcp.run()
+
+
+if __name__ == "__main__":
+    main()
